@@ -21,7 +21,8 @@ import type {
     VoiceChannel,
     NewsChannel,
     PremiumTier,
-    ThreadChannel
+    ThreadChannel,
+    FileOptions
 } from 'discord.js-selfbot-v13';
 import nodeFetch from 'node-fetch';
 import { configOptions2, t } from '../utils/func'
@@ -111,37 +112,56 @@ export async function fetchVoiceChannelData(channel: VoiceChannel) {
 
 
 export async function fetchChannelMessages (channel: TextChannel | NewsChannel | ThreadChannel, options: CreateOptions): Promise<MessageData[]> {
-    let messages: MessageData[] = [];
-    const messageCount: number = isNaN(options.maxMessagesPerChannel) ? 10 : options.maxMessagesPerChannel;
+    const messages: MessageData[] = [];
+    const messageCount = isNaN(options.maxMessagesPerChannel) ? 10 : options.maxMessagesPerChannel;
     const fetchOptions: ChannelLogsQueryOptions = { limit: 100 };
     let lastMessageId: Snowflake;
-    let fetchComplete: boolean = false;
+    let fetchComplete = false;
+
     while (!fetchComplete) {
         if (lastMessageId) {
             fetchOptions.before = lastMessageId;
         }
+
         const fetched: Collection<Snowflake, Message> = await channel.messages.fetch(fetchOptions);
         if (fetched.size === 0) {
             break;
         }
+
         lastMessageId = fetched.last().id;
-        await Promise.all(fetched.map(async (msg) => {
+
+        for (const msg of fetched.values()) {
             if (!msg.author || messages.length >= messageCount) {
                 fetchComplete = true;
-                return;
+                break;
             }
-            const files = await Promise.all(msg.attachments.map(async (a) => {
-                let attach = a.url
-                if (a.url && ['png', 'jpg', 'jpeg', 'jpe', 'jif', 'jfif', 'jfi'].includes(a.url)) {
-                    if (options.saveImages && options.saveImages === 'base64') {
-                        attach = (await (nodeFetch(a.url).then((res) => res.buffer()))).toString('base64')
+
+            const files: FileOptions[] = [];
+            for (const attachment of msg.attachments.values()) {
+                let attach = attachment.url;
+                if (attachment.url) {
+                    const lower = attachment.url.toLowerCase();
+                    const isImage = [
+                        '.png',
+                        '.jpg',
+                        '.jpeg',
+                        '.jpe',
+                        '.jif',
+                        '.jfif',
+                        '.jfi'
+                    ].some((ext) => lower.endsWith(ext));
+                    if (isImage && options.saveImages && options.saveImages === 'base64') {
+                        attach = (
+                            await nodeFetch(attachment.url).then((res) => res.buffer())
+                        ).toString('base64');
                     }
                 }
-                return {
-                    name: a.name,
+                files.push({
+                    name: attachment.name,
                     attachment: attach
-                };
-            }))
+                });
+            }
+
             messages.push({
                 username: msg.author.username,
                 avatar: msg.author.displayAvatarURL(),
@@ -150,10 +170,11 @@ export async function fetchChannelMessages (channel: TextChannel | NewsChannel |
                 files,
                 pinned: msg.pinned
             });
-        }));
-        return messages;
+        }
     }
-} 
+
+    return messages;
+}
 
 /**
  * Fetches the text channel data that is necessary for the backup
@@ -215,9 +236,13 @@ export async function fetchTextChannelData(channel: TextChannel | NewsChannel, o
             if (configOptions2.Debug) {
                 console.log('[Debug] Fetching channel messages...');
             }
-           
+
+            channelData.messages = await fetchChannelMessages(channel, options);
+
             if (configOptions2.Debug) {
-                console.log(`[Debug] Fetched ${channelData.messages.length} messages for channel ${channel.name}`);
+                console.log(
+                    `[Debug] Fetched ${channelData.messages.length} messages for channel ${channel.name}`
+                );
             }
             resolve(channelData);
         } catch (error) {
